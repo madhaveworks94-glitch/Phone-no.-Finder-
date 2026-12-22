@@ -19,7 +19,7 @@ iframe{width:100%;height:60px;border:0}
 <label>AI API key (Claude, OpenAI or Gemini)<input id="key" type="password" autocomplete="off"></label>
 <label>AI service<select id="provider"><option value="">Auto detect from key</option><option value="claude">Claude</option><option value="openai">OpenAI</option><option value="gemini">Gemini</option></select></label>
 <label>Model (optional)<input id="model" placeholder="Leave empty for default"></label>
-<label>CSV file (any column names)<input id="file" type="file" accept=".csv,text/csv"></label>
+<label>Excel or CSV file (any column names)<input id="file" type="file" accept=".xlsx,.xls,.csv,text/csv"></label>
 <small>Or search one business:</small>
 <input id="tm" placeholder="Trademark">
 <input id="addr" placeholder="Address with PIN code">
@@ -30,6 +30,7 @@ iframe{width:100%;height:60px;border:0}
 <div id="out"></div>
 <small>Each search uses paid API credit. Open the source link to check a number before calling.</small>
 
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 let results = [], stopped = false;
@@ -45,7 +46,7 @@ function detectProvider(key) {
 
 function parseCSV(text) {
   text = text.replace(/^\uFEFF/, "");
-  if (text.startsWith("PK")) throw new Error("This is an Excel file. Save it as CSV first.");
+  if (text.startsWith("PK")) throw new Error("This is an Excel file. Its name must end in .xlsx or .xls.");
   const first = text.split(/\r?\n/)[0];
   const sep = [",", ";", "\t"].sort((a, b) => first.split(b).length - first.split(a).length)[0];
   const rows = [[]]; let cell = "", quoted = false;
@@ -64,6 +65,16 @@ function parseCSV(text) {
   }
   rows.at(-1).push(cell);
   return rows.filter(r => r.some(v => v.trim()));
+}
+
+// Reads the first sheet of an Excel file, or a CSV file
+async function readTable(file) {
+  if (!/\.xlsx?$/i.test(file.name)) return parseCSV(await file.text());
+  if (typeof XLSX === "undefined") throw new Error("The Excel reader did not load. Check your internet and reload.");
+  const book = XLSX.read(await file.arrayBuffer(), { type: "array" });
+  return XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, raw: false, defval: "" })
+    .map(r => r.map(v => String(v)))
+    .filter(r => r.some(v => v.trim()));
 }
 
 async function post(url, headers, body) {
@@ -221,7 +232,7 @@ $("go").onclick = async () => {
   let rows, note = "";
   try {
     if (file) {
-      const table = parseCSV(await file.text());
+      const table = await readTable(file);
       if (!table.length) throw new Error("The file is empty.");
       $("status").textContent = "Reading your columns…";
       ({ rows, note } = await mapColumns(ai, table));
