@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Business Number Finder</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --mute:#5f6b7a; --line:#dde2e8; --accent:#1a6ef5; --ok:#117a3d; --warn:#a15c00; --bad:#b42318; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1318; --card:#181e26; --ink:#e8ecf1; --mute:#93a0b0; --line:#2a323d; --accent:#5b9bff; --ok:#4cc27d; --warn:#e0a24a; --bad:#ff7b6e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:20px 16px 60px; }
+  h1 { font-size:1.4rem; margin:8px 0 2px; }
+  .sub { color:var(--mute); margin:0 0 18px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  label { display:block; font-weight:600; font-size:.9rem; margin:10px 0 4px; }
+  input, textarea { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); font:inherit; }
+  textarea { min-height:80px; resize:vertical; }
+  button { padding:10px 16px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; margin-top:12px; }
+  button.ghost { background:transparent; color:var(--accent); border:1px solid var(--line); }
+  button:disabled { opacity:.5; cursor:default; }
+  .tabs { display:flex; gap:8px; margin-bottom:12px; }
+  .tabs button { margin:0; background:transparent; color:var(--mute); border:1px solid var(--line); }
+  .tabs button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .hide { display:none; }
+  #status { color:var(--mute); margin:8px 0; min-height:1.4em; }
+  .err { color:var(--bad); }
+  .scroll { overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; font-size:.9rem; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--mute); font-weight:600; }
+  .hi { color:var(--ok); font-weight:700; } .mid { color:var(--warn); font-weight:700; } .lo { color:var(--bad); font-weight:700; }
+  small { color:var(--mute); }
+</style>
+</head>
+<body>
+<main>
+  <h1>📞 Business Number Finder</h1>
+  <p class="sub">Enter a brand name and address. Get every number found, with sources and a confidence score.</p>
+
+  <div class="card">
+    <label for="pw">Password</label>
+    <input id="pw" type="password" autocomplete="current-password" placeholder="Your app password">
+
+    <div class="tabs" style="margin-top:14px">
+      <button id="t1" class="on" type="button">One business</button>
+      <button id="t2" type="button">Many (CSV)</button>
+    </div>
+
+    <div id="one">
+      <label for="brand">Brand / trademark name</label>
+      <input id="brand" placeholder="e.g. Acme Sweets">
+      <label for="addr">Business address</label>
+      <textarea id="addr" placeholder="Shop no, road, area, city, pincode"></textarea>
+      <button id="go" type="button">Find numbers</button>
+    </div>
+
+    <div id="many" class="hide">
+      <label for="file">CSV file with columns: brand, address (max 50 rows)</label>
+      <input id="file" type="file" accept=".csv,text/csv">
+      <button id="goBulk" type="button">Run all</button>
+    </div>
+
+    <div id="status" role="status"></div>
+  </div>
+
+  <div id="results" class="card hide">
+    <div class="scroll"><table id="tbl"><thead></thead><tbody></tbody></table></div>
+    <button id="dl" class="ghost" type="button">Download CSV</button>
+  </div>
+
+  <small>Numbers come from public sources. A higher score means more sources agree. Always confirm important numbers with a manual call.</small>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const COLS = ["brand","address","number","confidence","sources","valid","type","carrier_check","human_call_status"];
+let allRows = [];
+
+$("pw").value = localStorage.getItem("nf_pw") || "";
+
+function setTab(one) {
+  $("one").classList.toggle("hide", !one);
+  $("many").classList.toggle("hide", one);
+  $("t1").classList.toggle("on", one);
+  $("t2").classList.toggle("on", !one);
+}
+$("t1").onclick = () => setTab(true);
+$("t2").onclick = () => setTab(false);
+
+function status(msg, isErr) {
+  $("status").textContent = msg;
+  $("status").className = isErr ? "err" : "";
+}
+
+async function lookup(brand, address) {
+  const r = await fetch("/api/find", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-App-Password": $("pw").value },
+    body: JSON.stringify({ brand, address })
+  });
+  let data = {};
+  try { data = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(data.error || ("Server error " + r.status));
+  return data.rows || [];
+}
+
+function render() {
+  const head = $("tbl").tHead, body = $("tbl").tBodies[0];
+  head.replaceChildren(); body.replaceChildren();
+  const hr = head.insertRow();
+  COLS.forEach(c => { const th = document.createElement("th"); th.textContent = c.replace(/_/g, " "); hr.appendChild(th); });
+  allRows.forEach(row => {
+    const tr = body.insertRow();
+    COLS.forEach(c => {
+      const td = tr.insertCell();
+      td.textContent = row[c] === undefined ? "" : String(row[c]);
+      if (c === "confidence") td.className = row[c] >= 80 ? "hi" : row[c] >= 50 ? "mid" : "lo";
+    });
+  });
+  $("results").classList.toggle("hide", allRows.length === 0);
+}
+
+function csvEscape(v) {
+  v = v === undefined ? "" : String(v);
+  return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+}
+
+$("dl").onclick = () => {
+  const lines = [COLS.join(",")].concat(allRows.map(r => COLS.map(c => csvEscape(r[c])).join(",")));
+  const blob = new Blob([lines.join("\n")], { type: "text/csv" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = "numbers_found.csv"; a.click();
+};
+
+$("go").onclick = async () => {
+  const brand = $("brand").value.trim(), address = $("addr").value.trim();
+  if (!brand || !address) return status("Please fill both fields.", true);
+  localStorage.setItem("nf_pw", $("pw").value);
+  $("go").disabled = true; allRows = []; render();
+  status("Searching Google Maps, website and web... this can take up to a minute.");
+  try {
+    allRows = await lookup(brand, address);
+    render();
+    status(allRows.length ? allRows.length + " number(s) found." : "No numbers found. Try a fuller address or the exact signboard name.");
+  } catch (e) { status(e.message, true); }
+  $("go").disabled = false;
+};
+
+// Small CSV parser that handles quoted fields
+function parseCSV(text) {
+  const rows = []; let row = [], cur = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === '"' && text[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') q = false;
+      else cur += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ",") { row.push(cur); cur = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cur); cur = ""; rows.push(row); row = [];
+    } else cur += ch;
+  }
+  if (cur !== "" || row.length) { row.push(cur); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim() !== ""));
+}
+
+$("goBulk").onclick = async () => {
+  const f = $("file").files[0];
+  if (!f) return status("Choose a CSV file first.", true);
+  const rows = parseCSV(await f.text());
+  const header = rows.shift().map(h => h.trim().toLowerCase());
+  const bi = header.indexOf("brand"), ai = header.indexOf("address");
+  if (bi < 0 || ai < 0) return status("CSV needs columns named brand and address.", true);
+  const jobs = rows.slice(0, 50);
+  localStorage.setItem("nf_pw", $("pw").value);
+  $("goBulk").disabled = true; allRows = []; render();
+  let failed = 0;
+  for (let i = 0; i < jobs.length; i++) {
+    status("Business " + (i + 1) + " of " + jobs.length + "...");
+    try {
+      allRows = allRows.concat(await lookup(jobs[i][bi], jobs[i][ai]));
+      render();
+    } catch (e) {
+      failed++;
+      if (e.message === "Wrong password") { status("Wrong password.", true); $("goBulk").disabled = false; return; }
+    }
+  }
+  status("Done. " + allRows.length + " number(s) found" + (failed ? ", " + failed + " business(es) failed." : "."));
+  $("goBulk").disabled = false;
+};
+</script>
+</body>
+</html>
