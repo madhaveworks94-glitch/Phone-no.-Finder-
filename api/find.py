@@ -36,7 +36,7 @@ class handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "Brand and address are required"})
 
         try:
-            rows = _finder.run(brand, address)
+            rows, warnings = _finder.run(brand, address)
         except Exception:
-            return self._send(502, {"error": "Lookup failed. Check the Google key and that Places API (New) is enabled."})
-        return self._send(200, {"rows": rows})
+            return self._send(502, {"error": "Lookup failed unexpectedly. Please try again."})
+        return self._send(200, {"rows": rows, "warnings": warnings})
