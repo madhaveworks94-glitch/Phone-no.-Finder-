@@ -16,59 +16,85 @@
   .sub { color:var(--mute); margin:0 0 18px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
   label { display:block; font-weight:600; font-size:.9rem; margin:10px 0 4px; }
-  input, textarea, select { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); font:inherit; }
+  input[type=text], input[type=password], input[type=number], input[type=file], textarea, select { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); font:inherit; }
   textarea { min-height:80px; resize:vertical; }
-  button { padding:10px 16px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; margin-top:12px; }
+  button { padding:10px 16px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; margin-top:12px; margin-right:8px; }
   button.ghost { background:transparent; color:var(--accent); border:1px solid var(--line); }
   button:disabled { opacity:.5; cursor:default; }
   .tabs { display:flex; gap:8px; margin-bottom:12px; }
   .tabs button { margin:0; background:transparent; color:var(--mute); border:1px solid var(--line); }
   .tabs button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
   .hide { display:none; }
+  summary { cursor:pointer; font-weight:600; }
   #status { color:var(--mute); margin:10px 0 0; min-height:1.4em; }
   #warn { color:var(--warn); font-size:.85rem; margin-top:4px; }
   .err { color:var(--bad) !important; }
+  .ok { color:var(--ok); }
   .scroll { overflow-x:auto; }
   table { border-collapse:collapse; width:100%; font-size:.9rem; }
   th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
   th { color:var(--mute); font-weight:600; }
   .hi { color:var(--ok); font-weight:700; } .mid { color:var(--warn); font-weight:700; } .lo { color:var(--bad); font-weight:700; }
   small { color:var(--mute); }
+  .checks label { display:flex; gap:8px; align-items:center; font-weight:400; margin:4px 0; }
+  .checks input { width:auto; }
+  #detected { margin:10px 0 4px; }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 </head>
 <body>
 <main>
   <h1>📞 Business Number Finder</h1>
-  <p class="sub">Enter a brand name and address. An AI agent searches Google Maps, websites, JustDial, IndiaMART, social pages and more, then every number is checked and scored.</p>
+  <p class="sub">Give a brand name and address, or upload any Excel/CSV file. An AI agent works out the columns, searches Google Maps, websites, JustDial, IndiaMART, social pages and more, then every number is checked and scored.</p>
+
+  <details id="keys" class="card">
+    <summary id="keysSum">⚙ API keys</summary>
+    <label for="kGoogle">Google Places API key</label>
+    <input id="kGoogle" type="password" autocomplete="off" placeholder="AIza...">
+    <label for="kAnthropic">Anthropic API key (for the AI agent)</label>
+    <input id="kAnthropic" type="password" autocomplete="off" placeholder="sk-ant-...">
+    <label for="kSerp">SerpAPI key (optional extra web search)</label>
+    <input id="kSerp" type="password" autocomplete="off" placeholder="optional">
+    <label for="kModel">AI agent model</label>
+    <select id="kModel">
+      <option value="claude-haiku-5-5">Haiku: fast and cheaper (recommended)</option>
+      <option value="claude-sonnet-5-5">Sonnet: more thorough, slower, costs more</option>
+    </select>
+    <button id="saveKeys" type="button">Save keys</button>
+    <button id="testKeys" class="ghost" type="button">Test keys</button>
+    <button id="clearKeys" class="ghost" type="button">Remove keys</button>
+    <div id="keyres" style="margin-top:8px"></div>
+    <small>Keys are saved only in this browser on this device. They are sent over HTTPS to this app for each search and are not stored on the server. You need a Google or an Anthropic key (both is best).</small>
+  </details>
 
   <div class="card">
-    <label for="pw">Password</label>
-    <input id="pw" type="password" autocomplete="current-password" placeholder="Your app password">
-
-    <div class="tabs" style="margin-top:14px">
+    <div class="tabs">
       <button id="t1" class="on" type="button">One business</button>
       <button id="t2" type="button">Many (Excel / CSV)</button>
     </div>
 
     <div id="one">
       <label for="brand">Brand / trademark name</label>
-      <input id="brand" placeholder="e.g. Acme Sweets">
+      <input id="brand" type="text" placeholder="e.g. Acme Sweets">
       <label for="addr">Business address</label>
       <textarea id="addr" placeholder="Shop no, road, area, city, pincode"></textarea>
       <button id="go" type="button">Find numbers</button>
     </div>
 
     <div id="many" class="hide">
-      <label for="file">Upload your Excel (.xlsx) or CSV file</label>
+      <label for="file">Upload any Excel (.xlsx) or CSV file. Column names can be anything.</label>
       <input id="file" type="file" accept=".xlsx,.xls,.csv">
-      <div id="map" class="hide">
-        <label for="cBrand">Which column has the brand / trade name?</label>
-        <select id="cBrand"></select>
-        <label for="cAddr">Which column has the address?</label>
-        <select id="cAddr"></select>
-        <label for="cAddr2">Extra address column (optional, e.g. city or pincode)</label>
-        <select id="cAddr2"></select>
+      <div id="loaded" class="hide">
+        <div id="detected"></div>
+        <details>
+          <summary>Change the columns</summary>
+          <label for="cBrand">Brand / trade name column</label>
+          <select id="cBrand"></select>
+          <label for="cBrand2">If that is blank, use this column (optional)</label>
+          <select id="cBrand2"></select>
+          <label>Address columns (tick all that make up the address)</label>
+          <div id="addrBox" class="checks"></div>
+        </details>
         <label for="startRow">Start from row <small id="rowinfo"></small></label>
         <input id="startRow" type="number" min="1" value="1">
         <small>Each run handles up to 50 businesses. For a longer file, run again from the next row.</small><br>
@@ -90,12 +116,62 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const COLS = ["brand","address","number","confidence","sources","label","valid","type","carrier_check","human_call_status"];
+const COLS = ["brand","address","number","confidence","sources","label","valid","type","human_call_status"];
 const MAX_ROWS = 50;
-let allRows = [], sheet = [];
+let allRows = [], fileRows = [], hdr = 0;
 
-$("pw").value = localStorage.getItem("nf_pw") || "";
+// ---------- API keys (kept in this browser only) ----------
+function getKeys() {
+  try { return JSON.parse(localStorage.getItem("nf_keys") || "{}"); } catch (e) { return {}; }
+}
+function keysFromForm() {
+  return { google: $("kGoogle").value.trim(), anthropic: $("kAnthropic").value.trim(),
+           serpapi: $("kSerp").value.trim(), model: $("kModel").value };
+}
+function hasKeys(k) { return !!(k.google || k.anthropic); }
+function refreshKeysUi() {
+  const k = getKeys();
+  const parts = [];
+  if (k.google) parts.push("Google ✓");
+  if (k.anthropic) parts.push("AI agent ✓");
+  if (k.serpapi) parts.push("SerpAPI ✓");
+  $("keysSum").textContent = "⚙ API keys" + (parts.length ? " (" + parts.join(", ") + ")" : " (not set)");
+}
+(function initKeys() {
+  const k = getKeys();
+  $("kGoogle").value = k.google || ""; $("kAnthropic").value = k.anthropic || "";
+  $("kSerp").value = k.serpapi || ""; $("kModel").value = k.model || "claude-haiku-5-5";
+  $("keys").open = !hasKeys(k);
+  refreshKeysUi();
+})();
+$("saveKeys").onclick = () => {
+  const k = keysFromForm();
+  localStorage.setItem("nf_keys", JSON.stringify(k));
+  refreshKeysUi();
+  $("keyres").className = hasKeys(k) ? "ok" : "err";
+  $("keyres").textContent = hasKeys(k) ? "Saved on this device." : "Saved, but you need at least a Google or an Anthropic key.";
+};
+$("clearKeys").onclick = () => {
+  localStorage.removeItem("nf_keys");
+  ["kGoogle","kAnthropic","kSerp"].forEach(i => $(i).value = "");
+  refreshKeysUi(); $("keyres").textContent = "Keys removed from this device.";
+};
+$("testKeys").onclick = async () => {
+  const k = keysFromForm();
+  if (!hasKeys(k)) { $("keyres").className = "err"; return ($("keyres").textContent = "Enter a key first."); }
+  $("keyres").className = ""; $("keyres").textContent = "Testing...";
+  try {
+    const r = await fetch("/api/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keys: k }) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Test failed");
+    const names = { google: "Google", anthropic: "AI agent", serpapi: "SerpAPI" };
+    const lines = Object.entries(d.results).map(([n, v]) => (v === "ok" ? "✓ " : "✗ ") + names[n] + ": " + (v === "ok" ? "working" : v));
+    $("keyres").className = Object.values(d.results).every(v => v === "ok") ? "ok" : "err";
+    $("keyres").textContent = lines.join("   ");
+  } catch (e) { $("keyres").className = "err"; $("keyres").textContent = e.message; }
+};
 
+// ---------- tabs ----------
 function setTab(one) {
   $("one").classList.toggle("hide", !one);
   $("many").classList.toggle("hide", one);
@@ -105,17 +181,21 @@ function setTab(one) {
 $("t1").onclick = () => setTab(true);
 $("t2").onclick = () => setTab(false);
 
-function status(msg, isErr) {
-  $("status").textContent = msg;
-  $("status").className = isErr ? "err" : "";
-}
+function status(msg, isErr) { $("status").textContent = msg; $("status").className = isErr ? "err" : ""; }
 function showWarnings(set) { $("warn").textContent = [...set].join(" · "); }
 
-async function lookup(brand, address) {
+function needKeys() {
+  const k = getKeys();
+  if (hasKeys(k)) return k;
+  $("keys").open = true;
+  status("Add your API keys first (the ⚙ box above), then tap Save keys.", true);
+  return null;
+}
+
+async function lookup(brand, address, keys) {
   const r = await fetch("/api/find", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-App-Password": $("pw").value },
-    body: JSON.stringify({ brand, address })
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ brand, address, keys })
   });
   let data = {};
   try { data = await r.json(); } catch (e) {}
@@ -123,6 +203,7 @@ async function lookup(brand, address) {
   return { rows: data.rows || [], warnings: data.warnings || [] };
 }
 
+// ---------- results table + download ----------
 function render() {
   const head = $("tbl").tHead, body = $("tbl").tBodies[0];
   head.replaceChildren(); body.replaceChildren();
@@ -138,12 +219,7 @@ function render() {
   });
   $("results").classList.toggle("hide", allRows.length === 0);
 }
-
-function csvEscape(v) {
-  v = v === undefined ? "" : String(v);
-  return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
-}
-
+function csvEscape(v) { v = v === undefined ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
 $("dl").onclick = () => {
   const lines = [COLS.join(",")].concat(allRows.map(r => COLS.map(c => csvEscape(r[c])).join(",")));
   const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
@@ -151,83 +227,127 @@ $("dl").onclick = () => {
   a.href = URL.createObjectURL(blob); a.download = "numbers_found.csv"; a.click();
 };
 
-// ---- one business ----
+// ---------- one business ----------
 $("go").onclick = async () => {
+  const keys = needKeys(); if (!keys) return;
   const brand = $("brand").value.trim(), address = $("addr").value.trim();
   if (!brand || !address) return status("Please fill both fields.", true);
-  localStorage.setItem("nf_pw", $("pw").value);
   $("go").disabled = true; allRows = []; render(); showWarnings(new Set());
   status("The agent is searching Google Maps, websites and the wider web... this can take up to a minute.");
   try {
-    const res = await lookup(brand, address);
+    const res = await lookup(brand, address, keys);
     allRows = res.rows; render(); showWarnings(new Set(res.warnings));
     status(allRows.length ? allRows.length + " number(s) found." : "No numbers found. Try a fuller address or the exact signboard name.");
   } catch (e) { status(e.message, true); }
   $("go").disabled = false;
 };
 
-// ---- many: Excel / CSV ----
-function guess(headers, patterns, fallback) {
-  for (const p of patterns) {
-    const i = headers.findIndex(h => p.test(h));
-    if (i >= 0) return i;
-  }
-  return fallback;
+// ---------- many: any Excel / CSV ----------
+function colNames() {
+  const width = Math.max(...fileRows.slice(0, 20).map(r => r.length));
+  return Array.from({ length: width }, (_, i) => {
+    const h = hdr >= 0 && fileRows[hdr] ? String(fileRows[hdr][i] || "").trim() : "";
+    return h || "Column " + (i + 1);
+  });
+}
+const looksLikeData = v => /^\+?[\d\s\-().]{7,}$/.test(String(v).trim());
+
+// Fallback when the AI is not available: guess from words in the header
+function heuristic() {
+  hdr = fileRows[0].some(looksLikeData) ? -1 : 0;
+  const names = colNames();
+  const find = pats => { for (const p of pats) { const i = names.findIndex(n => p.test(n)); if (i >= 0) return i; } return -1; };
+  const trade = find([/trade|brand|firm|shop|business|store|outlet/i]);
+  const legal = find([/legal|registered|name|party|entity|company/i]);
+  const brand = [trade, legal].filter((v, i, a) => v >= 0 && a.indexOf(v) === i);
+  const addr = names.map((n, i) => /address|addr|street|road|area|locality|city|town|district|state|pin/i.test(n) ? i : -1).filter(i => i >= 0);
+  return { header_row: hdr, brand_columns: brand.length ? brand : [0], address_columns: addr.length ? addr : [Math.min(1, names.length - 1)] };
+}
+
+function applyDetection(d, how) {
+  hdr = d.header_row;
+  const names = colNames();
+  const fill = (sel, withNone) => {
+    sel.replaceChildren();
+    if (withNone) { const o = document.createElement("option"); o.value = "-1"; o.textContent = "(none)"; sel.appendChild(o); }
+    names.forEach((n, i) => { const o = document.createElement("option"); o.value = String(i); o.textContent = n; sel.appendChild(o); });
+  };
+  fill($("cBrand"), false); fill($("cBrand2"), true);
+  $("cBrand").value = String(d.brand_columns[0]);
+  $("cBrand2").value = String(d.brand_columns[1] !== undefined ? d.brand_columns[1] : -1);
+  $("addrBox").replaceChildren();
+  names.forEach((n, i) => {
+    const lab = document.createElement("label"), cb = document.createElement("input");
+    cb.type = "checkbox"; cb.value = String(i); cb.checked = d.address_columns.includes(i);
+    lab.appendChild(cb); lab.appendChild(document.createTextNode(n)); $("addrBox").appendChild(lab);
+  });
+  const dataRows = fileRows.length - (hdr + 1);
+  $("detected").textContent = how + " Brand: " + d.brand_columns.map(i => names[i]).join(" (else ") + (d.brand_columns.length > 1 ? ")" : "") +
+    ". Address: " + d.address_columns.map(i => names[i]).join(" + ") + ".";
+  $("rowinfo").textContent = "(" + dataRows + " rows in the file)";
+  $("startRow").value = 1;
+  $("loaded").classList.remove("hide");
 }
 
 $("file").onchange = async () => {
   const f = $("file").files[0];
-  $("map").classList.add("hide");
+  $("loaded").classList.add("hide"); showWarnings(new Set());
   if (!f) return;
+  status("Reading the file...");
   try {
-    const buf = await f.arrayBuffer();
-    const wb = XLSX.read(buf, { type: "array" });
-    sheet = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: "" });
-    sheet = sheet.filter(r => r.some(x => String(x).trim() !== ""));
-    if (sheet.length < 2) return status("The file has no data rows.", true);
+    const wb = XLSX.read(await f.arrayBuffer(), { type: "array" });
+    let best = [];
+    for (const name of wb.SheetNames) {   // use the sheet that has the most data
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: false, defval: "" })
+        .filter(r => r.some(x => String(x).trim() !== ""));
+      if (rows.length > best.length) best = rows;
+    }
+    fileRows = best;
+    if (fileRows.length < 1) return status("The file looks empty.", true);
   } catch (e) { return status("Could not read that file. Try saving it as .xlsx or .csv.", true); }
 
-  const headers = sheet[0].map(h => String(h).trim());
-  const fill = (sel, withNone) => {
-    sel.replaceChildren();
-    if (withNone) { const o = document.createElement("option"); o.value = "-1"; o.textContent = "(none)"; sel.appendChild(o); }
-    headers.forEach((h, i) => { const o = document.createElement("option"); o.value = String(i); o.textContent = (h || "Column " + (i + 1)); sel.appendChild(o); });
-  };
-  fill($("cBrand"), false); fill($("cAddr"), false); fill($("cAddr2"), true);
-  $("cBrand").value = String(guess(headers, [/trade/i, /brand/i, /business|firm|shop/i, /name/i], 0));
-  $("cAddr").value = String(guess(headers, [/address|addr/i], Math.min(1, headers.length - 1)));
-  $("cAddr2").value = "-1";
-  $("rowinfo").textContent = "(file has " + (sheet.length - 1) + " rows)";
-  $("startRow").value = 1;
-  $("map").classList.remove("hide");
-  status("Check the column choices, then tap Run.");
+  const keys = getKeys();
+  let det = null, how = "Guessed from the column names.";
+  if (keys.anthropic) {
+    status("The AI is working out which columns are the name and address...");
+    try {
+      const r = await fetch("/api/detect", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rows: fileRows.slice(0, 8), keys }) });
+      const d = await r.json();
+      if (d.ok) { det = d; how = "The AI found:"; }
+    } catch (e) {}
+  }
+  if (!det) det = heuristic();
+  applyDetection(det, how);
+  status("Check the detected columns, then tap Run.");
 };
 
 $("goBulk").onclick = async () => {
-  const bi = +$("cBrand").value, ai = +$("cAddr").value, a2 = +$("cAddr2").value;
+  const keys = needKeys(); if (!keys) return;
+  const bcols = [+$("cBrand").value, +$("cBrand2").value].filter(i => i >= 0);
+  const acols = [...$("addrBox").querySelectorAll("input:checked")].map(c => +c.value).sort((a, b) => a - b);
+  if (!acols.length) return status("Tick at least one address column under 'Change the columns'.", true);
+  const data = fileRows.slice(hdr + 1);
   const start = Math.max(1, parseInt($("startRow").value || "1", 10));
-  const jobs = sheet.slice(start, start + MAX_ROWS);  // sheet[0] is the header
+  const jobs = data.slice(start - 1, start - 1 + MAX_ROWS);
   if (!jobs.length) return status("No rows from that start row.", true);
-  localStorage.setItem("nf_pw", $("pw").value);
   $("goBulk").disabled = true; allRows = []; render();
   const warns = new Set(); let failed = 0, skipped = 0;
   for (let i = 0; i < jobs.length; i++) {
-    const brand = String(jobs[i][bi] || "").trim();
-    const address = [jobs[i][ai], a2 >= 0 ? jobs[i][a2] : ""].map(x => String(x || "").trim()).filter(Boolean).join(", ");
+    const row = jobs[i];
+    const brand = bcols.map(c => String(row[c] || "").trim()).find(Boolean) || "";
+    const address = acols.map(c => String(row[c] || "").trim()).filter(Boolean).join(", ");
     status("Business " + (i + 1) + " of " + jobs.length + ": " + (brand || "(blank)"));
     if (!brand || !address) { skipped++; continue; }
     try {
-      const res = await lookup(brand, address);
+      const res = await lookup(brand, address, keys);
       allRows = allRows.concat(res.rows);
       res.warnings.forEach(w => warns.add(w));
       render(); showWarnings(warns);
-    } catch (e) {
-      failed++;
-      if (e.message === "Wrong password") { status("Wrong password.", true); $("goBulk").disabled = false; return; }
-    }
+    } catch (e) { failed++; warns.add(e.message); showWarnings(warns); }
   }
-  status("Done. " + allRows.length + " number(s) found" + (failed ? ", " + failed + " failed" : "") + (skipped ? ", " + skipped + " skipped (blank)" : "") +
-         ". Next batch: start from row " + (start + jobs.length) + ".");
+  status("Done. " + allRows.length + " number(s) found" + (failed ? ", " + failed + " failed" : "") + (skipped ? ", " + skipped + " skipped (blank name or address)" : "") +
+         (start - 1 + jobs.length < data.length ? ". Next batch: start from row " + (start + jobs.length) + "." : "."));
   $("goBulk").disabled = false;
 };
 </script>
