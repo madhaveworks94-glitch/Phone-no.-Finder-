@@ -1,19 +1,20 @@
 """
 Business phone-number finder with an AI research agent.
 
-Sources (all optional except Google Places):
-  1. Google Maps  (Places API)            GOOGLE_PLACES_KEY
-  2. Official website scrape              (found via Google Maps)
-  3. Web search   (SerpAPI)               SERPAPI_KEY
-  4. AI agent     (Claude + web search)   ANTHROPIC_API_KEY, optional AGENT_MODEL
-     searches JustDial, IndiaMART, Sulekha, TradeIndia, Facebook, Instagram,
-     LinkedIn, news/PDF pages and anything else it can find.
+API keys are NOT stored on the server. The web app sends them with each request
+(cfg dict): {"google", "anthropic", "serpapi", "model"}. At least one of
+google / anthropic is needed.
 
-Every number is normalised, validated, scored by how many sources agree, and
-numbers from the agent are re-checked by opening the cited page and looking
-for the digits.
+Sources:
+  1. Google Maps (Places API)            cfg["google"]
+  2. Official website scrape             (website found via Google Maps)
+  3. Web search (SerpAPI, optional)      cfg["serpapi"]
+  4. AI agent (Claude + web search)      cfg["anthropic"]
+     JustDial, IndiaMART, Sulekha, TradeIndia, Facebook, Instagram, LinkedIn, ...
+Every number is normalised, validated and scored by how many sources agree.
+Agent numbers are re-checked by opening the cited page and looking for the digits.
 """
-import os, re, csv, json, time, argparse
+import re, json, time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FTimeout
 from urllib.parse import urljoin, urlparse
@@ -24,13 +25,33 @@ from bs4 import BeautifulSoup
 
 REGION = "IN"
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; BusinessNumberFinder/1.0)"}
-PLACES_KEY = os.getenv("GOOGLE_PLACES_KEY")
-SERPAPI_KEY = os.getenv("SERPAPI_KEY")
-ANTHROPIC_KEY = os.getenv("ANTHROPIC_API_KEY")
-AGENT_MODEL = os.getenv("AGENT_MODEL", "claude-haiku-5-5")
-TWILIO_SID, TWILIO_TOKEN = os.getenv("TWILIO_SID"), os.getenv("TWILIO_TOKEN")
-
+MODELS = {"claude-haiku-5-5", "claude-sonnet-5-5"}
+DEFAULT_MODEL = "claude-haiku-5-5"
+ANTHROPIC_VERSION = "2026-10-21"
 AGENT_BUDGET_SECONDS = 36   # keeps the whole request inside Vercel's 60 s limit
+
+
+def make_cfg(keys):
+    keys = keys if isinstance(keys, dict) else {}
+    g = lambda k: str(keys.get(k, "") or "").strip()[:300]
+    model = g("model")
+    return {"google": g("google"), "anthropic": g("anthropic"), "serpapi": g("serpapi"),
+            "model": model if model in MODELS else DEFAULT_MODEL}
+
+
+def api_error(r):
+    try:
+        return str(r.json().get("error", {}).get("message", ""))[:140]
+    except Exception:
+        return ""
+
+
+def anthropic_post(cfg, payload, timeout):
+    return requests.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={"x-api-key": cfg["anthropic"], "anthropic-version": ANTHROPIC_VERSION,
+                 "content-type": "application/json"},
+        json=payload, timeout=timeout)
 
 
 def norm(raw):
@@ -60,18 +81,17 @@ def domain(url):
         return "web"
 
 
-# ---------- source 1 and 2: Google Maps + official website ----------
-def google_places(brand, address):
-    if not PLACES_KEY:
-        return {}, []
+# ---------- sources 1-3: Google Maps, official website, SerpAPI ----------
+def google_places(brand, address, key):
     r = requests.post(
         "https://places.googleapis.com/v1/places:searchText",
-        headers={"X-Goog-Api-Key": PLACES_KEY,
+        headers={"X-Goog-Api-Key": key,
                  "X-Goog-FieldMask": "places.displayName,places.formattedAddress,"
                                      "places.nationalPhoneNumber,places.internationalPhoneNumber,"
                                      "places.websiteUri"},
         json={"textQuery": f"{brand} {address}", "regionCode": REGION}, timeout=15)
-    r.raise_for_status()
+    if not r.ok:
+        raise RuntimeError(api_error(r) or f"HTTP {r.status_code}")
     found, sites = {}, []
     addr_tokens = tokens(address)
     for p in r.json().get("places", []):
@@ -79,8 +99,8 @@ def google_places(brand, address):
         name_ok = tokens(brand) & tokens(p.get("displayName", {}).get("text", ""))
         if overlap < 2 or not name_ok:
             continue
-        for key in ("internationalPhoneNumber", "nationalPhoneNumber"):
-            n = norm(p.get(key, "")) if p.get(key) else None
+        for k in ("internationalPhoneNumber", "nationalPhoneNumber"):
+            n = norm(p.get(k, "")) if p.get(k) else None
             if n:
                 found[n] = "google_maps"
         if p.get("websiteUri"):
@@ -107,13 +127,9 @@ def scrape_site(url):
     return nums
 
 
-# ---------- source 3: SerpAPI web search ----------
-def web_search(brand, address):
-    if not SERPAPI_KEY:
-        return {}
+def web_search(brand, address, key):
     r = requests.get("https://serpapi.com/search.json", timeout=15, params={
-        "engine": "google", "q": f'"{brand}" {address} phone number',
-        "api_key": SERPAPI_KEY, "num": 10})
+        "engine": "google", "q": f'"{brand}" {address} phone number', "api_key": key, "num": 10})
     found = defaultdict(set)
     for res in r.json().get("organic_results", [])[:6]:
         blob = f'{res.get("title","")} {res.get("snippet","")}'
@@ -132,24 +148,25 @@ def web_search(brand, address):
     return found
 
 
-def classic(brand, address):
-    """Sources 1-3. Returns (sources dict, labels dict, errors list)."""
-    sources, errors = defaultdict(set), []
-    sites = []
-    try:
-        maps_nums, sites = google_places(brand, address)
-        for n in maps_nums:
-            sources[n].add("google_maps")
-    except Exception:
-        errors.append("Google Maps lookup failed (check GOOGLE_PLACES_KEY and that Places API (New) is enabled)")
-    for site in set(sites):
-        for n in scrape_site(site):
-            sources[n].add("official_website")
-    try:
-        for n, s in web_search(brand, address).items():
-            sources[n] |= s
-    except Exception:
-        errors.append("SerpAPI web search failed")
+def classic(brand, address, cfg):
+    """Returns (sources, labels, errors)."""
+    sources, errors, sites = defaultdict(set), [], []
+    if cfg["google"]:
+        try:
+            maps_nums, sites = google_places(brand, address, cfg["google"])
+            for n in maps_nums:
+                sources[n].add("google_maps")
+        except Exception as e:
+            errors.append(f"Google Maps failed: {e}")
+        for site in set(sites):
+            for n in scrape_site(site):
+                sources[n].add("official_website")
+    if cfg["serpapi"]:
+        try:
+            for n, s in web_search(brand, address, cfg["serpapi"]).items():
+                sources[n] |= s
+        except Exception:
+            errors.append("SerpAPI search failed (check the key)")
     return sources, {}, errors
 
 
@@ -170,7 +187,6 @@ If you found nothing, reply {"numbers":[]}."""
 
 
 def page_flat(url):
-    """Download a page and return its text with separators removed, or None."""
     try:
         r = requests.get(url, headers=HEADERS, timeout=5)
         if r.status_code != 200:
@@ -181,9 +197,9 @@ def page_flat(url):
         return None
 
 
-def agent_search(brand, address):
-    """Returns (sources dict, labels dict, errors list)."""
-    if not ANTHROPIC_KEY:
+def agent_search(brand, address, cfg):
+    """Returns (sources, labels, errors)."""
+    if not cfg["anthropic"]:
         return {}, {}, []
     deadline = time.time() + AGENT_BUDGET_SECONDS
     messages = [{"role": "user", "content":
@@ -196,19 +212,10 @@ def agent_search(brand, address):
             remaining = deadline - time.time()
             if remaining < 8:
                 break
-            r = requests.post(
-                "https://api.anthropic.com/v1/messages",
-                headers={"x-api-key": ANTHROPIC_KEY, "anthropic-version": "2026-10-21",
-                         "content-type": "application/json"},
-                json={"model": AGENT_MODEL, "max_tokens": 1500, "system": AGENT_SYSTEM,
-                      "messages": messages, "tools": tools},
-                timeout=remaining)
+            r = anthropic_post(cfg, {"model": cfg["model"], "max_tokens": 1500, "system": AGENT_SYSTEM,
+                                     "messages": messages, "tools": tools}, remaining)
             if not r.ok:
-                try:
-                    msg = r.json().get("error", {}).get("message", "")[:160]
-                except Exception:
-                    msg = ""
-                return {}, {}, [f"AI agent error {r.status_code}: {msg}"]
+                return {}, {}, [f"AI agent error {r.status_code}: {api_error(r)}"]
             data = r.json()
             content = data.get("content", [])
             if data.get("stop_reason") == "pause_turn":
@@ -236,7 +243,6 @@ def agent_search(brand, address):
         if n and url.startswith("http"):
             found.append((n, url, str(it.get("label", ""))[:60]))
 
-    # Re-check every cited page for the digits, so a made-up number cannot score high
     urls = list({u for _, u, _ in found})[:8]
     with ThreadPoolExecutor(max_workers=4) as ex:
         pages = dict(zip(urls, ex.map(page_flat, urls)))
@@ -251,26 +257,76 @@ def agent_search(brand, address):
     return sources, labels, []
 
 
+# ---------- AI: work out which columns are name / address ----------
+DETECT_SYSTEM = """You look at the top rows of a spreadsheet that lists businesses and say which columns hold what. Column names can be in any spelling, language or abbreviation, and the file may have no header row at all.
+
+Reply with ONLY this JSON:
+{"header_row": <0-based index among the rows shown of the header row, or -1 if there is no header row>,
+ "brand_columns": [<0-based column indexes in order of preference: trade name / brand / firm / shop name first, then legal or registered name as a fallback>],
+ "address_columns": [<0-based column indexes that together make up the address, in reading order, e.g. building, street, area, city, state, pincode>]}
+
+Ignore columns such as GSTIN, PAN, phone, email, dates, status, serial numbers."""
+
+
+def detect_columns(rows, cfg):
+    """rows: list of lists (first rows of the file). Returns dict or None."""
+    if not cfg["anthropic"] or not rows:
+        return None
+    ncols = max(len(r) for r in rows)
+    sample = [[str(c)[:80] for c in r] for r in rows[:8]]
+    try:
+        r = anthropic_post({**cfg}, {"model": DEFAULT_MODEL, "max_tokens": 300, "system": DETECT_SYSTEM,
+                                     "messages": [{"role": "user", "content": json.dumps(sample, ensure_ascii=False)}]}, 25)
+        if not r.ok:
+            return None
+        text = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
+        d = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
+    except Exception:
+        return None
+    ok = lambda i: isinstance(i, int) and not isinstance(i, bool) and 0 <= i < ncols
+    brand = [i for i in d.get("brand_columns", []) if ok(i)]
+    addr = [i for i in d.get("address_columns", []) if ok(i)]
+    hr = d.get("header_row", 0)
+    hr = hr if isinstance(hr, int) and -1 <= hr < len(sample) else 0
+    if not brand or not addr:
+        return None
+    return {"header_row": hr, "brand_columns": brand, "address_columns": addr}
+
+
+# ---------- key check ----------
+def check_keys(cfg):
+    out = {}
+    if cfg["google"]:
+        try:
+            r = requests.post("https://places.googleapis.com/v1/places:searchText",
+                              headers={"X-Goog-Api-Key": cfg["google"], "X-Goog-FieldMask": "places.id"},
+                              json={"textQuery": "coffee shop", "maxResultCount": 1}, timeout=15)
+            out["google"] = "ok" if r.ok else (api_error(r) or f"HTTP {r.status_code}")
+        except requests.RequestException:
+            out["google"] = "could not reach Google"
+    if cfg["anthropic"]:
+        try:
+            r = anthropic_post(cfg, {"model": DEFAULT_MODEL, "max_tokens": 5,
+                                     "messages": [{"role": "user", "content": "Reply OK"}],
+                                     "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 1}]}, 25)
+            out["anthropic"] = "ok" if r.ok else (api_error(r) or f"HTTP {r.status_code}")
+        except requests.RequestException:
+            out["anthropic"] = "could not reach Anthropic"
+    if cfg["serpapi"]:
+        try:
+            r = requests.get("https://serpapi.com/account.json", params={"api_key": cfg["serpapi"]}, timeout=15)
+            out["serpapi"] = "ok" if r.ok else "key not accepted"
+        except requests.RequestException:
+            out["serpapi"] = "could not reach SerpAPI"
+    return out
+
+
 # ---------- verification and scoring ----------
 def verify(e164):
     n = phonenumbers.parse(e164)
-    info = {
-        "valid": phonenumbers.is_valid_number(n),
-        "type": str(phonenumbers.number_type(n)).split(".")[-1],
-        "region": phonenumbers.region_code_for_number(n),
-        "carrier_check": "",
-    }
-    if TWILIO_SID and info["valid"]:
-        try:
-            r = requests.get(f"https://lookups.twilio.com/v2/PhoneNumbers/{e164}",
-                             params={"Fields": "line_type_intelligence"},
-                             auth=(TWILIO_SID, TWILIO_TOKEN), timeout=8)
-            if r.ok:
-                lti = r.json().get("line_type_intelligence") or {}
-                info["carrier_check"] = lti.get("type") or ("valid" if r.json().get("valid") else "invalid")
-        except requests.RequestException:
-            pass
-    return info
+    return {"valid": phonenumbers.is_valid_number(n),
+            "type": str(phonenumbers.number_type(n)).split(".")[-1],
+            "region": phonenumbers.region_code_for_number(n)}
 
 
 def confidence(sources, info):
@@ -283,13 +339,12 @@ def confidence(sources, info):
     return min(score, 100)
 
 
-# ---------- pipeline ----------
-def run(brand, address):
+def run(brand, address, cfg):
     """Returns (rows, warnings)."""
     warnings, sources, labels = [], defaultdict(set), {}
     ex = ThreadPoolExecutor(max_workers=2)
-    jobs = {"classic": ex.submit(classic, brand, address),
-            "agent": ex.submit(agent_search, brand, address)}
+    jobs = {"classic": ex.submit(classic, brand, address, cfg),
+            "agent": ex.submit(agent_search, brand, address, cfg)}
     for name, fut in jobs.items():
         try:
             s, lab, errs = fut.result(timeout=52)
@@ -303,8 +358,8 @@ def run(brand, address):
             warnings.append(f"{name} sources failed")
     ex.shutdown(wait=False)
 
-    if not ANTHROPIC_KEY:
-        warnings.append("AI agent is off (ANTHROPIC_API_KEY not set), so only Maps, website and search were used")
+    if not cfg["anthropic"]:
+        warnings.append("AI agent is off (no Anthropic key), so only Maps, website and search were used")
 
     rows = []
     for n, s in sources.items():
@@ -314,32 +369,3 @@ def run(brand, address):
                      "label": labels.get(n, ""), **info, "human_call_status": ""})
     rows.sort(key=lambda r: -r["confidence"])
     return rows, warnings
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--brand"); ap.add_argument("--address")
-    ap.add_argument("--csv"); ap.add_argument("--out", default="numbers_found.csv")
-    a = ap.parse_args()
-    jobs = []
-    if a.csv:
-        with open(a.csv, newline="", encoding="utf-8") as f:
-            jobs = [(r["brand"], r["address"]) for r in csv.DictReader(f)]
-    elif a.brand and a.address:
-        jobs = [(a.brand, a.address)]
-    else:
-        ap.error("give --brand and --address, or --csv")
-    all_rows = []
-    for brand, address in jobs:
-        rows, warnings = run(brand, address)
-        print(f"{brand}: {len(rows)} number(s) found", *warnings, sep="\n  ")
-        all_rows += rows
-    if all_rows:
-        with open(a.out, "w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(f, fieldnames=list(all_rows[0].keys()))
-            w.writeheader(); w.writerows(all_rows)
-        print("Saved ->", a.out)
-
-
-if __name__ == "__main__":
-    main()
