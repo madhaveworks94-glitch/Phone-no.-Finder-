@@ -1,0 +1,7 @@
+{
+  "functions": {
+    "api/find.py": {
+      "maxDuration": 60
+    }
+  }
+}
